@@ -6,15 +6,24 @@ from math import ceil
 
 import polars as pl
 
-@dataclass:
+
+@dataclass
 class ColumnNames:
     case_id: str = "case_id"
-    activity: str = "activity"
+    event_id: str = "activity"
     start_time_stamp: str = "start_time"
     end_time_stamp: str = "end_time"
 
+
 class Process_miner:
-    def __init__(self, df: pl.DataFrame, case_id="case_id", event_id="activity", start_timestamp="start_time", end_timestamp="end_time"):
+    def __init__(
+        self,
+        df: pl.DataFrame,
+        case_id="case_id",
+        event_id="activity",
+        start_timestamp="start_time",
+        end_timestamp="end_time",
+    ):
         """Initialize the namespace with a DataFrame.
 
         Args:
@@ -26,10 +35,11 @@ class Process_miner:
 
         # De data is met opzet exposed zodat daar makkelijk mee gewerkt kan worden.
         self.df = df
-        self.column_names = ColumnNames(case_id=case_id, activity=event_id, start_time_stamp=start_timestamp, end_time_stamp=end_timestamp)
+        self.column_names = ColumnNames(
+            case_id=case_id, event_id=event_id, start_time_stamp=start_timestamp, end_time_stamp=end_timestamp
+        )
 
-
-# Internals #################################################################################
+    # Internals #################################################################################
 
     def _case_groups(self) -> list[pl.DataFrame]:
         """Return a list of DataFrames, each containing a case's rows in their original event-log order.
@@ -39,7 +49,6 @@ class Process_miner:
         """
         indexed = self.df.with_row_index("__pm_row_index")
         return indexed.partition_by(self.column_names.case_id, maintain_order=True)
-
 
     def _filter_rows_by_indices(self, row_indices: set[int]) -> pl.DataFrame:
         """Return the original rows with the selected row indices.
@@ -58,7 +67,6 @@ class Process_miner:
             )
         )
 
-
     def _filter_values(self, column: str, values: list[object]) -> pl.DataFrame:
         """Filter rows by values present in a column.
 
@@ -74,8 +82,6 @@ class Process_miner:
         if any(value is None for value in values):
             predicate = predicate | pl.col(column).is_null()
         return self._df.filter(predicate)
-
-
 
     def _calculate_amount(self, n: int, percentage: float, total: int) -> int:
         """Determine how many ranked items to select.
@@ -95,7 +101,6 @@ class Process_miner:
         percentage_count = ceil(total * percentage)
         return percentage_count if n == -1 else min(n, percentage_count)
 
-
     def _ranked_cases(self, descending: bool) -> list[tuple[object, int]]:
         """Rank cases by their number of events.
 
@@ -110,7 +115,6 @@ class Process_miner:
             case_id = case[self._case_col][0]
             ranked.append((case_id, case.height))
         return sorted(ranked, key=lambda item: item[1], reverse=descending)
-
 
     def _ranked_event_types(self, descending: bool) -> list[tuple[object, int]]:
         """Rank event types by their occurrence count.
@@ -127,10 +131,7 @@ class Process_miner:
         ranked = list(counts.items())
         return sorted(ranked, key=lambda item: item[1], reverse=descending)
 
-
-    def _aggregate(
-        self, aggregation_rules: list[tuple[str, str, str]], group_column: str
-    ) -> pl.DataFrame:
+    def _aggregate(self, aggregation_rules: list[tuple[str, str, str]], group_column: str) -> pl.DataFrame:
         """Aggregate the DataFrame using the specified rules.
 
         Args:
@@ -158,14 +159,11 @@ class Process_miner:
                 raise ValueError(f"Column '{source_column}' does not exist in the DataFrame.")
             if function not in aggregations:
                 supported = ", ".join(aggregations)
-                raise ValueError(
-                    f"Unknown aggregation function '{function}'. Choose from: {supported}."
-                )
+                raise ValueError(f"Unknown aggregation function '{function}'. Choose from: {supported}.")
             expressions.append(aggregations[function](pl.col(source_column)).alias(output_column))
         if not expressions:
             return self._df.select(group_column).unique(maintain_order=True)
         return self._df.group_by(group_column, maintain_order=True).agg(expressions)
-
 
     def _trim_interval(
         self, starting_points: list[str], ending_points: list[str]
@@ -183,16 +181,10 @@ class Process_miner:
                 last row positions of each selected window.
         """
         if (starting_points or ending_points) and self._event_col not in self._df.columns:
-            raise ValueError(
-                f"Column '{self._event_col}' is required to select start or end points."
-            )
+            raise ValueError(f"Column '{self._event_col}' is required to select start or end points.")
         windows = []
         for case in self._case_groups():
-            activities = (
-                case.get_column(self._event_col).to_list()
-                if self._event_col in self._df.columns
-                else []
-            )
+            activities = case.get_column(self._event_col).to_list() if self._event_col in self._df.columns else []
             starts = (
                 [index for index, event in enumerate(activities) if event in starting_points]
                 if starting_points
@@ -209,9 +201,7 @@ class Process_miner:
                     windows.append((case, first, last))
         return windows
 
-    def _time_metrics(
-        self, starting_points: list[str], ending_points: list[str], metric: str
-    ) -> pl.DataFrame:
+    def _time_metrics(self, starting_points: list[str], ending_points: list[str], metric: str) -> pl.DataFrame:
         """Calculate a time metric for each selected case window.
 
         Args:
@@ -229,35 +219,21 @@ class Process_miner:
             ends = events.get_column(self._end_col).to_list()
             valid_starts = [value for value in starts if value is not None]
             valid_ends = [value for value in ends if value is not None]
-            case_start = (
-                starts[0]
-                if starting_points
-                else min(valid_starts, default=None)
-            )
-            case_end = (
-                ends[-1]
-                if ending_points
-                else max(valid_ends, default=None)
-            )
+            case_start = starts[0] if starting_points else min(valid_starts, default=None)
+            case_end = ends[-1] if ending_points else max(valid_ends, default=None)
 
             if metric == "throughput":
                 if case_start is None or case_end is None:
                     continue
                 duration = case_end - case_start
             elif metric == "processing":
-                durations = [
-                    end - start
-                    for start, end in zip(starts, ends)
-                    if start is not None and end is not None
-                ]
+                durations = [end - start for start, end in zip(starts, ends) if start is not None and end is not None]
                 duration = sum(durations, start=timedelta()) if durations else None
             else:
                 gaps = [
                     next_start - previous_end
                     for previous_end, next_start in zip(ends, starts[1:])
-                    if previous_end is not None
-                    and next_start is not None
-                    and next_start > previous_end
+                    if previous_end is not None and next_start is not None and next_start > previous_end
                 ]
                 duration = sum(gaps, start=timedelta())
             records.append(
@@ -322,9 +298,9 @@ class Process_miner:
 
         return delegated
 
-# Public API #################################################################################
+    # Public API #################################################################################
 
-# Initialization and configuration methods ###########################################################
+    # Initialization and configuration methods ###########################################################
     def config(
         self,
         case_id: str = None,
@@ -363,8 +339,7 @@ class Process_miner:
             self._end_col = end_time
         return self
 
-
-# Filters ###########################################################################################
+    # Filters ###########################################################################################
 
     def filter_precedence(
         self, antecedents: list[str], consequents: list[str], inverse: bool = False, max_gap: int = -1
@@ -391,22 +366,16 @@ class Process_miner:
         matching_rows: set[int] = set()
         for case in self._case_groups():
             activities = case.get_column(self._event_col).to_list()
-            antecedent_positions = [
-                index for index, event in enumerate(activities) if event in antecedents
-            ]
-            consequent_positions = [
-                index for index, event in enumerate(activities) if event in consequents
-            ]
+            antecedent_positions = [index for index, event in enumerate(activities) if event in antecedents]
+            consequent_positions = [index for index, event in enumerate(activities) if event in consequents]
             matches = any(
-                antecedent < consequent
-                and (max_gap == -1 or consequent - antecedent - 1 <= max_gap)
+                antecedent < consequent and (max_gap == -1 or consequent - antecedent - 1 <= max_gap)
                 for antecedent in antecedent_positions
                 for consequent in consequent_positions
             )
             if matches != inverse:
                 matching_rows.update(case.get_column("__pm_row_index").to_list())
-        return self._filter_rows_by_indices(matching_rows)\
-
+        return self._filter_rows_by_indices(matching_rows)
 
     def trim(self, starting_points: list[str] = [], ending_points: list[str] = []) -> pl.DataFrame:
         """Trim the DataFrame to the specified start and end points.
@@ -426,7 +395,6 @@ class Process_miner:
             selected.update(case.slice(first, last - first + 1).get_column("__pm_row_index").to_list())
         return self._filter_rows_by_indices(selected)
 
-
     def head_cases(self, n: int = -1, percentage: float = 1.0) -> pl.DataFrame:
         """Return the first n cases or the specified percentage of cases.
 
@@ -445,7 +413,6 @@ class Process_miner:
         count = self._calculate_amount(n, percentage, len(ranked))
         return self._filter_values(self._case_col, [case_id for case_id, _ in ranked[:count]])
 
-
     def tail_cases(self, n: int = -1, percentage: float = 1.0) -> pl.DataFrame:
         """Return the last n cases or the specified percentage of cases.
 
@@ -463,7 +430,6 @@ class Process_miner:
         ranked = self._ranked_cases(descending=False)
         count = self._calculate_amount(n, percentage, len(ranked))
         return self._filter_values(self._case_col, [case_id for case_id, _ in ranked[:count]])
-    
 
     def head_event_types(self, n: int = -1, percentage: float = 1.0) -> pl.DataFrame:
         """Return the first n event types or the specified percentage of event types.
@@ -486,7 +452,6 @@ class Process_miner:
         selected = [event for event, _ in ranked[:count]]
         return self._filter_values(self._event_col, selected)
 
-
     def tail_event_types(self, n: int = -1, percentage: float = 1.0) -> pl.DataFrame:
         """Return the last n event types or the specified percentage of event types.
 
@@ -508,8 +473,7 @@ class Process_miner:
         selected = [event for event, _ in ranked[:count]]
         return self._filter_values(self._event_col, selected)
 
-
-# Enrichment ############################################################################################
+    # Enrichment ############################################################################################
 
     def troughput_time(self) -> pl.DataFrame:
         """Calculate the total throughput time per case.
@@ -542,7 +506,6 @@ class Process_miner:
         """
         return self._aggregate(aggregation_rules, self._case_col)
 
-
     def agg_per_event_type(self, aggregation_rules: list[tuple[str, str, str]]) -> pl.DataFrame:
         """Aggregate the DataFrame by event type using the specified aggregation rules.
 
@@ -557,8 +520,6 @@ class Process_miner:
             pl.DataFrame: Aggregated DataFrame.
         """  # noqa: E501
         return self._aggregate(aggregation_rules, self._event_col)
-
-
 
     def throughput_time(self, starting_points: list[str] = [], ending_points: list[str] = []) -> pl.DataFrame:
         """Calculate the throughput time per case.
@@ -577,7 +538,6 @@ class Process_miner:
         """
         return self._time_metrics(starting_points, ending_points, "throughput")
 
-
     def processing_time(self, starting_points: list[str] = [], ending_points: list[str] = []) -> pl.DataFrame:
         """Calculate the processing time per case.
 
@@ -593,7 +553,6 @@ class Process_miner:
             pl.DataFrame: DataFrame with case_id, case_start, case_end, and processing_time columns.
         """
         return self._time_metrics(starting_points, ending_points, "processing")
-
 
     def idle_time(self, starting_points: list[str] = [], ending_points: list[str] = []) -> pl.DataFrame:
         """Calculate the idle time per case.
@@ -611,7 +570,6 @@ class Process_miner:
             pl.DataFrame: DataFrame with case_id, case_start, case_end, and idle_time columns.
         """
         return self._time_metrics(starting_points, ending_points, "idle")
-
 
     def split(
         self, seperation_events: list[str], events_preceding: int = -1, events_following: int = -1
@@ -638,15 +596,10 @@ class Process_miner:
                 if event not in seperation_events:
                     continue
                 first = 0 if events_preceding == -1 else max(0, index - events_preceding)
-                last = (
-                    case.height - 1
-                    if events_following == -1
-                    else min(case.height - 1, index + events_following)
-                )
+                last = case.height - 1 if events_following == -1 else min(case.height - 1, index + events_following)
                 row_indices = set(case.slice(first, last - first + 1)["__pm_row_index"].to_list())
                 parts.append(self._filter_rows_by_indices(row_indices))
         return parts
-
 
     def unravel(self, event_types: list[str] = []) -> pl.DataFrame:
         """Create an unraveled version, suffixing repeated events by occurrence count.
@@ -674,6 +627,4 @@ class Process_miner:
                 if occurrence:
                     new_values[row_index] = f"{event}_{occurrence}"
                 occurrence_counts[event] = occurrence + 1
-        return self._df.with_columns(
-            pl.Series(self._event_col, new_values, dtype=pl.String)
-        )
+        return self._df.with_columns(pl.Series(self._event_col, new_values, dtype=pl.String))

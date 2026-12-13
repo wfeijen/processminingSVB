@@ -1,85 +1,66 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import polars as pl
-from processminer import ColumnNames, Process_miner
+
+if TYPE_CHECKING:
+    from processminer import ColumnNames, Process_miner
+
 
 class Filter:
-    def __init__(self, pm:Process_miner, df: pl.DataFrame, column_names: ColumnNames):
+    def __init__(self, pm: Process_miner, df: pl.DataFrame, column_names: ColumnNames):
         self._df = df
         self._column_names = column_names
         self._pm = pm
 
-
-    def filter_cases_on_events(
+    def cases_on_events(
         self,
         events: list[str],
         inverse: bool = False,
-    ):
-        """Selecteert van een log alle cases waarin minimaal één van de
-        opgegeven events voorkomt.
+    ) -> Process_miner:
+        """Selecteert alle cases waarin minimaal één van de opgegeven events voorkomt.
 
         Args:
-            log (pl.DataFrame): Dataframe met event log.
             events (list[str]): Events die aanwezig moeten zijn in een case.
-            inverse (bool, optional): Als True worden juist de cases
-                geselecteerd waarin geen van de events voorkomt.
-            case_id (str, optional): Kolom met case ids.
-            event_id (str, optional): Kolom met eventnamen.
-            eind_tijd (str, optional): Kolom met timestamps.
+            inverse (bool, optional): If True, include cases that do not match
+                the criteria. Defaults to False.
 
         Returns:
             pl.DataFrame: Filtered DataFrame containing matching cases.
         """
-        has_matching_event = pl.col(self._column_names.activity).is_in(events).any().over(self._column_names.case_id)
+        has_matching_event = pl.col(self._column_names.event_id).is_in(events).any().over(self._column_names.case_id)
         mask = ~has_matching_event if inverse else has_matching_event
         self._df = self._df.filter(mask)
         return self._pm
 
+    def most_common_variants(
+        self, percentage: float, vervangende_naam: str | None = None, inverse: bool = False
+    ) -> Process_miner:
+        """Selecteert de cases met de meest voorkomende paden.
 
-    def selecteer_meest_voorkomende_paden(
-        log: pl.DataFrame,
-        percentage: float,
-        vervangende_naam: str | None = None,
-    ) -> pl.DataFrame:
-        """
-        Selecteert de cases met de meest voorkomende paden.
+                Als vervangende_naam is opgegeven, worden de overige cases
+                niet volledig verwijderd. Alleen hun laatste event blijft
+                behouden en krijgt de opgegeven vervangende naam.
 
-        Als vervangende_naam is opgegeven, worden de overige cases
-        niet volledig verwijderd. Alleen hun laatste event blijft
-        behouden en krijgt de opgegeven vervangende naam.
+        Args:
+            percentage (float):
+                Percentage cases dat behouden moet blijven op basis van de meest voorkomende varianten.
+            vervangende_naam (str | None, optional):
+                Optionele naam voor het laatste event van cases waarvan het pad wordt verwijderd.
+                Bijvoorbeeld 'Overig'.
+                Als None, worden deze cases volledig verwijderd.
+                Defaults to None.
+            inverse (bool, optional): If True, include cases that do not match
+                the criteria. Defaults to False.
 
-        Parameters
-        ----------
-        log : pl.DataFrame
-            Eventlog met de verplichte kolommen:
-    - case:concept:name
-    - time:timestamp
-    - concept:name
-
-        percentage : float
-            Percentage cases dat behouden moet blijven op basis
-            van de meest voorkomende varianten.
-
-        vervangende_naam : str | None
-            Optionele naam voor het laatste event van cases
-            waarvan het pad wordt verwijderd.
-
-            Bijvoorbeeld 'Overig'.
-
-            Als None, worden deze cases volledig verwijderd.
-
-        Returns
-        -------
-        pl.DataFrame
-            Gefilterde eventlog.
+        Returns:
+            Process_miner: filtered Process_miner instance.
         """
         if not 0 <= percentage <= 100:
             raise ValueError("percentage moet tussen 0 en 100 liggen.")
 
-        # --------------------------------------------------
-        # Maak per case de variant
-        # --------------------------------------------------
-        gesorteerd = log.sort(
+        gesorteerd = self._df.sort(
             ["case:concept:name", "time:timestamp"],
             maintain_order=True,
         )
@@ -88,18 +69,12 @@ class Filter:
             pl.col("concept:name").alias("variant")
         )
 
-        # --------------------------------------------------
-        # Frequentie van iedere variant
-        # --------------------------------------------------
         variant_freq = (
             variants.group_by("variant", maintain_order=True)
             .agg(pl.len().alias("count"))
             .sort("count", descending=True, maintain_order=True)
         )
 
-        # --------------------------------------------------
-        # Cumulatief percentage van de cases
-        # --------------------------------------------------
         total_cases = variant_freq["count"].sum()
         cum_pcts = (variant_freq["count"].cum_sum() / total_cases).to_list()
         all_variants = variant_freq["variant"].to_list()
@@ -112,47 +87,32 @@ class Filter:
             selected_count += 1
 
         top_variants = all_variants[:selected_count]
+        behouden_case_ids = variants.filter(pl.col("variant").is_in(top_variants))["case:concept:name"]
 
-        # --------------------------------------------------
-        # Bepaal te behouden en te verwijderen cases
-        # --------------------------------------------------
-        behouden_case_ids = variants.filter(pl.col("variant").is_in(top_variants))[
-            "case:concept:name"
-        ]
-
-        # --------------------------------------------------
-        # Standaard: overige cases volledig verwijderen
-        # --------------------------------------------------
         if vervangende_naam is None:
-            return log.filter(pl.col("case:concept:name").is_in(behouden_case_ids))
+            self._df = self._df.filter(pl.col(self._column_names.event_id).is_in(behouden_case_ids))
+        else:
+            behouden_events = self._df.filter(pl.col("case:concept:name").is_in(behouden_case_ids))
+            overige_events = gesorteerd.filter(~pl.col("case:concept:name").is_in(behouden_case_ids))
 
-        # --------------------------------------------------
-        # Met vervangende naam:
-        # behoud laatste event van overige cases
-        # --------------------------------------------------
-        behouden_events = log.filter(pl.col("case:concept:name").is_in(behouden_case_ids))
+            laatste_events = (
+                overige_events.group_by("case:concept:name", maintain_order=True)
+                .last()
+                .with_columns(pl.lit(vervangende_naam).alias("concept:name"))
+            )
 
-        overige_events = gesorteerd.filter(
-            ~pl.col("case:concept:name").is_in(behouden_case_ids)
-        )
+            # Zorg dat kolomvolgorde overeenkomt met `log`
+            laatste_events = laatste_events.select(self_df.columns)
 
-        laatste_events = overige_events.group_by(
-            "case:concept:name", maintain_order=True
-        ).last().with_columns(pl.lit(vervangende_naam).alias("concept:name"))
+            # --------------------------------------------------
+            # Combineer en sorteer de resultaten
+            # --------------------------------------------------
+            filtered_log = pl.concat([behouden_events, laatste_events], how="vertical")
 
-        # Zorg dat kolomvolgorde overeenkomt met `log`
-        laatste_events = laatste_events.select(log.columns)
-
-        # --------------------------------------------------
-        # Combineer en sorteer de resultaten
-        # --------------------------------------------------
-        filtered_log = pl.concat([behouden_events, laatste_events], how="vertical")
-
-        return filtered_log.sort(
-            ["case:concept:name", "time:timestamp"],
-            maintain_order=True,
-        )
-
+            return filtered_log.sort(
+                ["case:concept:name", "time:timestamp"],
+                maintain_order=True,
+            )
 
     def filter_cases_on_first_event(
         log: pl.DataFrame,
@@ -160,29 +120,27 @@ class Filter:
         inverse: bool = False,
     ) -> pl.DataFrame:
         """Selecteert van een log alle cases waarvan de eerste stap wel of niet
-        voorkomt in de opgegeven events.
+            voorkomt in de opgegeven events.
 
-        Andere events die gelijk zijn met de gedefinieerde start-events,
-        worden verwijderd omdat die het plaatje alleen maar onduidelijk maken.
+            Andere events die gelijk zijn met de gedefinieerde start-events,
+            worden verwijderd omdat die het plaatje alleen maar onduidelijk maken.
 
-        Args:
-            log (pl.DataFrame): Log die gefilterd moet worden. Verplichte kolommen:
-    - case:concept:name
-    - time:timestamp
-    - concept:name
-            events (list[str]): Gezochte start-events.
-            inverse (bool, optional):
-                False: selecteer cases waarvan het eerste event in events zit.
-                True: selecteer cases waarvan het eerste event niet in events zit.
-                Defaults to False.
+            Args:
+                log (pl.DataFrame): Log die gefilterd moet worden. Verplichte kolommen:
+        - case:concept:name
+        - time:timestamp
+        - concept:name
+                events (list[str]): Gezochte start-events.
+                inverse (bool, optional):
+                    False: selecteer cases waarvan het eerste event in events zit.
+                    True: selecteer cases waarvan het eerste event niet in events zit.
+                    Defaults to False.
 
-        Returns:
-            pl.DataFrame: Gefilterde log.
+            Returns:
+                pl.DataFrame: Gefilterde log.
         """
         eerste_tijd = pl.col("time:timestamp").min().over("case:concept:name")
-        is_matching_first = (pl.col("time:timestamp") == eerste_tijd) & (
-            pl.col("concept:name").is_in(events)
-        )
+        is_matching_first = (pl.col("time:timestamp") == eerste_tijd) & (pl.col("concept:name").is_in(events))
 
         case_matches = is_matching_first.any().over("case:concept:name")
         case_mask = ~case_matches if inverse else case_matches
@@ -197,7 +155,6 @@ class Filter:
             filtered_log = filtered_log.filter(~non_matching_first)
 
         return filtered_log
-
 
     def filter_truncate_after_nth_event_vectorized(
         df: pl.DataFrame,
@@ -215,29 +172,18 @@ class Filter:
         blijft de case ongewijzigd.
         """
         work = df.sort([case_id, eind_tijd], maintain_order=True).with_columns(
-            (pl.col(event_id) == event_name)
-            .cast(pl.Int64)
-            .cum_sum()
-            .over(case_id)
-            .alias("_event_count")
+            (pl.col(event_id) == event_name).cast(pl.Int64).cum_sum().over(case_id).alias("_event_count")
         )
 
-        work = work.with_columns(
-            pl.col("_event_count").max().over(case_id).alias("_max_count")
-        )
+        work = work.with_columns(pl.col("_event_count").max().over(case_id).alias("_max_count"))
 
         enough_occurrences = pl.col("_max_count") >= occurrence
-        keep_expr = (~enough_occurrences) | (
-            pl.col("_event_count").cum_max().over(case_id) < occurrence
-        )
+        keep_expr = (~enough_occurrences) | (pl.col("_event_count").cum_max().over(case_id) < occurrence)
 
         if keep_border_event:
-            keep_expr = keep_expr | (
-                (pl.col(event_id) == event_name) & (pl.col("_event_count") == occurrence)
-            )
+            keep_expr = keep_expr | ((pl.col(event_id) == event_name) & (pl.col("_event_count") == occurrence))
 
         return work.filter(keep_expr).drop(["_event_count", "_max_count"])
-
 
     def filter_truncate_before_nth_event_vectorized(
         df: pl.DataFrame,
@@ -256,30 +202,21 @@ class Filter:
         blijft de case ongewijzigd.
         """
         work = df.sort([case_id, eind_tijd], maintain_order=True).with_columns(
-            (pl.col(event_id) == event_name)
-            .cast(pl.Int64)
-            .cum_sum()
-            .over(case_id)
-            .alias("_event_count")
+            (pl.col(event_id) == event_name).cast(pl.Int64).cum_sum().over(case_id).alias("_event_count")
         )
 
-        work = work.with_columns(
-            pl.col("_event_count").max().over(case_id).alias("_max_count")
-        )
+        work = work.with_columns(pl.col("_event_count").max().over(case_id).alias("_max_count"))
 
         threshold = pl.col("_max_count") - occurrence + 1
         enough_occurrences = pl.col("_max_count") >= occurrence
 
         truncate_keep = (
-            (pl.col("_event_count") >= threshold)
-            if keep_border_event
-            else (pl.col("_event_count") > threshold)
+            (pl.col("_event_count") >= threshold) if keep_border_event else (pl.col("_event_count") > threshold)
         )
 
         keep_expr = (~enough_occurrences) | truncate_keep
 
         return work.filter(keep_expr).drop(["_event_count", "_max_count"])
-
 
     def filter_precedence(
         df: pl.DataFrame,
@@ -331,18 +268,11 @@ class Filter:
             df.sort(eind_tijd, maintain_order=True)
             .group_by(case_id, maintain_order=True)
             .agg(pl.col(event_id).alias("_events"))
-            .filter(
-                pl.col("_events").map_elements(_sequence_matches, return_dtype=pl.Boolean)
-            )[case_id]
+            .filter(pl.col("_events").map_elements(_sequence_matches, return_dtype=pl.Boolean))[case_id]
         )
 
-        mask = (
-            ~pl.col(case_id).is_in(matching_case_ids)
-            if inverse
-            else pl.col(case_id).is_in(matching_case_ids)
-        )
+        mask = ~pl.col(case_id).is_in(matching_case_ids) if inverse else pl.col(case_id).is_in(matching_case_ids)
         return df.filter(mask)
-
 
     def filter_nr_of_events(
         df: pl.DataFrame,
@@ -376,7 +306,6 @@ class Filter:
 
         return df.filter(mask)
 
-
     def filter_by_case_ids(
         df: pl.DataFrame,
         case_ids: list[str],
@@ -406,7 +335,6 @@ class Filter:
         if inverse:
             mask = ~mask
         return df.filter(mask)
-
 
     def filter_remove_direct_loops(
         log_in: pl.DataFrame,
@@ -440,7 +368,6 @@ class Filter:
             .sort("_row_idx")
             .drop(["_row_idx", "_keep"])
         )
-
 
     def filter_select_paths(
         log: pl.DataFrame,
@@ -482,16 +409,8 @@ class Filter:
         matching_case_ids = (
             gesorteerd.group_by(case_id, maintain_order=True)
             .agg(pl.col(event_id).alias("_variant"))
-            .filter(
-                pl.col("_variant").map_elements(
-                    _variant_matches_any, return_dtype=pl.Boolean
-                )
-            )[case_id]
+            .filter(pl.col("_variant").map_elements(_variant_matches_any, return_dtype=pl.Boolean))[case_id]
         )
 
-        mask = (
-            ~pl.col(case_id).is_in(matching_case_ids)
-            if inverse
-            else pl.col(case_id).is_in(matching_case_ids)
-        )
+        mask = ~pl.col(case_id).is_in(matching_case_ids) if inverse else pl.col(case_id).is_in(matching_case_ids)
         return gesorteerd.filter(mask)
