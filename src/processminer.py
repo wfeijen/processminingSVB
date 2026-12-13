@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta
 from math import ceil
 
 import polars as pl
 
+@dataclass:
+class ColumnNames:
+    case_id: str = "case_id"
+    activity: str = "activity"
+    start_time_stamp: str = "start_time"
+    end_time_stamp: str = "end_time"
 
-@pl.api.register_dataframe_namespace("pm")
-class processminerSVB:
-    def __init__(self, df: pl.DataFrame):
+class Process_miner:
+    def __init__(self, df: pl.DataFrame, case_id="case_id", event_id="activity", start_timestamp="start_time", end_timestamp="end_time"):
         """Initialize the namespace with a DataFrame.
 
         Args:
@@ -17,13 +23,11 @@ class processminerSVB:
         Returns:
             None: This method initializes the namespace instance.
         """
-        self._df = df
 
-        # Default column names
-        self._case_col = "case_id"
-        self._event_col = "activity"
-        self._start_col = "start_time"
-        self._end_col = "end_time"
+        # De data is met opzet exposed zodat daar makkelijk mee gewerkt kan worden.
+        self.df = df
+        self.column_names = ColumnNames(case_id=case_id, activity=event_id, start_time_stamp=start_timestamp, end_time_stamp=end_timestamp)
+
 
 # Internals #################################################################################
 
@@ -33,8 +37,8 @@ class processminerSVB:
         Returns:
             list[pl.DataFrame]: List of DataFrames, each containing a case's rows in their original event-log order.
         """
-        indexed = self._df.with_row_index("__pm_row_index")
-        return indexed.partition_by(self._case_col, maintain_order=True)
+        indexed = self.df.with_row_index("__pm_row_index")
+        return indexed.partition_by(self.column_names.case_id, maintain_order=True)
 
 
     def _filter_rows_by_indices(self, row_indices: set[int]) -> pl.DataFrame:
